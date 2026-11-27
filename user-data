@@ -1,0 +1,182 @@
+---
+# cloud-config
+autoinstall:
+  # ensure installer is up to date, have to restart it
+  refresh-installer:
+    update: true
+  version: 1
+  # crate setup user, username setup, password setup, set hostname
+  identity:
+    hostname: linux-desktop
+    username: setup
+    password: $y$j9T$YFlNIpW/9ZS1W.kGjU2ym.$cSfB5.ONRv49THlhil2GJQjxsb57etkoXkBHPP/zxS7
+  # encrypt disk with LUKS, password setup
+  storage:
+    layout:
+      name: lvm
+      sizing-policy: all
+      password: setup
+      #storage:
+      #match: 
+      #  size: largest
+      #  ssd: true #this breaks?
+  # ensure network is set up by end user, keeping this otherwise _sometimes_ get stuck on Preparing Ubuntu
+    network:
+    version: 2
+    renderer: networkd
+  #removing to get rid of extra network screen
+  # interactive-sections: [network]
+  # without this installation breaks, ensure desktop kernel is installed
+  oem:
+    install: false
+  apt:
+    preserve_sources_list: true
+    mirror-selection:
+      primary:
+        - uri: "file:///cdrom/extras/ubuntu"
+          arches: [default]
+
+        - uri: "http://archive.ubuntu.com/ubuntu"
+          arches: [amd64]
+
+      fallback: abort
+  early-commands:
+    # get script and run script to set timezone, sync time and select fastest mirrors
+    - sudo apt update && sudo apt install curl -y
+    #- curl https://installubuntu.infor.com/updatemirrors.sh -o /home/ubuntu/updatemirrors.sh
+    #- sleep 1
+    #- if  [ ! $(sha256sum "/home/ubuntu/updatemirrors.sh" | awk '{ print $1 }') == "49c5bf6fab74d719c5abce5e3f9bcb995302c05f8f46e7c8fd1458db7dc85967"
+    #  ]; then exit 1; fi
+    #- sleep 1
+    #- chmod +x /home/ubuntu/updatemirrors.sh
+    #- sleep 1
+    #- /bin/bash /home/ubuntu/updatemirrors.sh
+  late-commands:
+     # get packages to encrypt with tpm
+    - apt update
+    - apt install curl tpm2-tools clevis clevis-luks clevis-udisks2 clevis-systemd
+      clevis-initramfs clevis-tpm2 dracut-core -y
+    # attemp to clear TPM - disabled as does not appear to work, errors out and stops setup
+    #- sudo tpm2 clear
+    # setup temp luks decryption key so no need to fill in on reboot after setup
+    - echo setup | sudo tee /target/boot/tempkey > /dev/null
+    - sudo sed -i "s|none|/boot/tempkey|g" /target/etc/crypttab
+    - if [ -e /tmp/FDEdone ]; then rm /tmp/FDEdone; fi;
+    # sda3 is VM, vda3 is kvm VM, nvme0n1p3 is laptop, adding check so I don't have to keep going back and forth between the two lines in script
+    - if [ -e /dev/nvme0n1p3 ]; then echo setup | sudo cryptsetup luksAddKey /dev/nvme0n1p3
+      /target/boot/tempkey && touch /tmp/FDEdone; fi;
+    - if [ -e /dev/sda3 ] && [! -e /tmp/FDEdone ]; then echo setup | sudo cryptsetup luksAddKey
+      /dev/sda3 /target/boot/tempkey && touch /tmp/FDEdone;  fi;
+    - if [ -e /dev/vda3 ] && [! -e /tmp/FDEdone ]; then echo setup | sudo cryptsetup luksAddKey
+      /dev/vda3 /target/boot/tempkey && touch /tmp/FDEdone; fi;
+    # - echo setup | sudo cryptsetup luksAddKey /dev/nvme0n1p3 /target/boot/tempkey  # dell laptop testing
+    # - echo setup | sudo cryptsetup luksAddKey /dev/sda3 /target/boot/tempkey  # homelab testing
+    - echo KEYFILE_PATTERN=/boot/tempkey | sudo tee /target/etc/cryptsetup-initramfs/conf-hook
+    # automatically login setup user
+    - sudo sed -i '/\[daemon\]/a\ AutomaticLoginEnable = true\n AutomaticLogin = setup'
+      /target/etc/gdm3/custom.conf
+    # change session type from wayland to x11 as wayland is not supported in screen connect: https://docs.connectwise.com/ScreenConnect_Documentation/Technical_support_bulletins/Blank_screens_on_Linux_machines_with_Wayland_enabled
+    - sudo sed -i s/#WaylandEnable=false/WaylandEnable=false/g /target/etc/gdm3/custom.conf
+    # set sudo not require password for setup account
+    - echo 'setup ALL=(ALL) NOPASSWD:ALL' > /target/etc/sudoers.d/setup
+    # prepare autostart folder for setup user, used for after.sh
+    - mkdir -p /target/home/setup/.config/autostart
+    # disable welcome screen
+    - printf yes | tee /target/home/setup/.config/gnome-initial-setup-done
+    # disable update notifier during automated installer, as it disrupts installation
+    - sudo sed -i 's/Exec/#Exec/g' /target/etc/xdg/autostart/update-notifier.desktop
+    # create tatttoo file used by BigFix to host into dynamic group for linux workstations
+    - mkdir -p /target/var/Infor_IT/
+    - touch /target/var/Infor_IT/linuxworkstation.txt
+
+    # download scripts to new installation 
+    # homelab testing
+    # - curl http://192.168.1.60:8000/after.sh -o /target/home/setup/after.sh
+    # - curl http://192.168.1.60:8000/authd.sh -o /target/home/setup/authd.sh
+    # - curl http://192.168.1.60:8000/hostname.ps1 -o /target/home/setup/hostname.ps1
+    # - curl http://192.168.1.60:8000/after.desktop -o /target/home/setup/.config/autostart/after.desktop
+    # - curl http://192.168.1.60:8000/chown.service -o /target/etc/systemd/system/chown.service
+    # - curl http://192.168.1.60:8000/cleanup.service -o /target/etc/systemd/system/cleanup.service
+    # - curl http://192.168.1.60:8000/keyfile.txt -o /target/home/setup/keyfile.txt
+    # - curl http://192.168.1.60:8000/wait.html -o /target/home/setup/wait.html
+    # infor office testing
+    - curl https://installubuntu.infor.com/after.sh -o /target/home/setup/after.sh
+    - if  [ ! $(sha256sum "/target/home/setup/after.sh" | awk '{ print $1 }') == "ea07cd9302ef18ac8f762a6029089a87d73505d507e7d4cc16c360e7ad9d7c4a"
+      ]; then exit 1; fi
+    - curl https://installubuntu.infor.com/authd.sh -o /target/home/setup/authd.sh
+    - if  [ ! $(sha256sum "/target/home/setup/authd.sh" | awk '{ print $1 }') == "1caa6e57075a55cb2b24ff71d9b6c8a4caa8196f9739b00f6a484a4657e012e6"
+      ]; then exit 1; fi
+    - curl https://installubuntu.infor.com/hostname.ps1 -o /target/home/setup/hostname.ps1
+    - if  [ ! $(sha256sum "/target/home/setup/hostname.ps1" | awk '{ print $1 }')
+      == "efdc8983741ed79bc2fad502999f896b155573d14fd622b5d19d89bb9622629b" ]; then
+      exit 1; fi
+    - curl https://installubuntu.infor.com/after.desktop -o /target/home/setup/.config/autostart/after.desktop
+    - if  [ ! $(sha256sum "/target/home/setup/after.desktop" | awk '{ print $1 }')
+      == "09451478b809c8f9732baae74bc4c1e9e1d492e760373dbfb9ca883056b1eafc" ]; then
+      exit 1; fi
+    - curl https://installubuntu.infor.com/chown.service -o /target/etc/systemd/system/chown.service
+    - if  [ ! $(sha256sum "/target/home/setup/chown.service" | awk '{ print $1 }')
+      == "9362be0e5f18c93cfef6ad425b6def8c5108cd1b02f58c402921cb52d798e87e" ]; then
+      exit 1; fi
+    - curl https://installubuntu.infor.com/cleanup.service -o /target/etc/systemd/system/cleanup.service
+    - if  [ ! $(sha256sum "/target/home/setup/cleanup.service" | awk '{ print $1 }')
+      == "88b43a356ac3519a117ceac1445f26d7ed91e43dea4a7e239f21b97453535e3a" ]; then
+      exit 1; fi
+    - curl https://installubuntu.infor.com/keyfile.txt -o /target/home/setup/keyfile.txt
+    - if  [ ! $(sha256sum "/target/home/setup/keyfile.txt" | awk '{ print $1 }') ==
+      "34f33192e6811b021de4eed5ba3a39ba0dfbbc0059705aff1751b6e01d0a4d29" ]; then exit
+      1; fi
+    - curl https://installubuntu.infor.com/wait.html -o /target/home/setup/wait.html
+    - if  [ ! $(sha256sum "/target/home/setup/wait.html" | awk '{ print $1 }') ==
+      "71b29dd977aaaee7a751737e48ec47aa78a7c6d961a6760ffeb71cc803c773e8" ]; then exit
+      1; fi
+    - curl https://installubuntu.infor.com/loginwait.html -o /target/home/setup/loginwait.html
+    - if  [ ! $(sha256sum "/target/home/setup/loginwait.html" | awk '{ print $1 }') ==
+      "44f9df15e038896983f23abbbe268702a63c9c64a7b63ed4ab3fa67dbe2100fb" ]; then exit
+      1; fi
+    - curl https://installubuntu.infor.com/downloadwait.html -o /target/home/setup/downloadwait.html
+    - if  [ ! $(sha256sum "/target/home/setup/downloadwait.html" | awk '{ print $1 }') ==
+      "355494bafa12d7a9835ada5efb6d20ef538950c2e88574604397f667f3557de9" ]; then exit
+      1; fi
+    - mkdir -p /target/home/setup/Desktop
+    - curl https://installubuntu.infor.com/resume.desktop -o /target/home/setup/Desktop/resume.desktop
+    - if  [ ! $(sha256sum "/target/home/setup/Desktop/resume.desktop" | awk '{ print
+      $1 }') == "6c709fac9df1446d16a714070b11fac665f0216603b3cb7bfb8eaf01669632bc"
+      ]; then exit 1; fi
+    - curl https://installubuntu.infor.com/logo-infor.png -o /target/home/setup/logo-infor.png
+    - if  [ ! $(sha256sum "/target/home/setup/logo-infor.png" | awk '{ print $1 }')
+      == "6c709fac9df1446d16a714070b11fac665f0216603b3cb7bfb8eaf01669632bc" ]; then
+      exit 1; fi
+    # iemode.infor.com testing
+    #- curl https://iemode.infor.com/ubuntu/after.sh -o /target/home/setup/after.sh
+    #- curl https://iemode.infor.com/ubuntu/authd.sh -o /target/home/setup/authd.sh
+    #- curl https://iemode.infor.com/ubuntu/hostname.ps1 -o /target/home/setup/hostname.ps1
+    #- curl https://iemode.infor.com/ubuntu/after.desktop -o /target/home/setup/.config/autostart/after.desktop
+    #- curl https://iemode.infor.com/ubuntu/chown.service -o /target/etc/systemd/system/chown.service
+    #- curl https://iemode.infor.com/ubuntu/cleanup.service -o /target/etc/systemd/system/cleanup.service
+    #- curl https://iemode.infor.com/ubuntu/keyfile.txt -o /target/home/setup/keyfile.txt
+    #- curl https://iemode.infor.com/ubuntu/wait.html -o /target/home/setup/wait.html
+    # make these executable
+    - chmod +x /target/home/setup/after.sh
+    - chmod +x /target/home/setup/authd.sh
+    - chmod +x /target/home/setup/.config/autostart/after.desktop
+    - chmod +x /target/etc/systemd/system/chown.service
+    - chmod +x /target/etc/systemd/system/cleanup.service
+    # ensure the chown service starts on first boot
+    - curtin in-target -- systemctl enable chown.service
+    # run package installation on new installation
+    - cp /etc/apt/sources.list.d/ubuntu.sources /target/etc/apt/sources.list.d/ubuntu.sources
+    - curtin in-target -- apt update
+    - curtin in-target -- apt upgrade -y
+    - curtin in-target -- apt install ubuntu-desktop-minimal ubuntu-restricted-extras
+      tpm2-tools clevis clevis-luks clevis-udisks2 clevis-systemd clevis-initramfs
+      clevis-tpm2 dracut-core zenity p7zip xdotool dbus-x11 python3-secretstorage sshpass dbus-x11
+      -y
+    # clean up on new system
+    - curtin in-target -- apt autoremove -y
+    # remove annoying ubuntu debug utility
+    - curtin in-target -- apt remove apport -y
+    # hack reboot script in live environment so we're not prompted to remove usb and press a key
+    - sed -i '/if \[ -x \/bin\/plymouth \] && plymouth --ping;/i return 0' /sbin/casper-stop
+    # reboot
+    - reboot now
